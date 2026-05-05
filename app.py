@@ -55,14 +55,19 @@ age = st.sidebar.slider("Age (years)", 20, 80, 50)
 sex = st.sidebar.selectbox("Sex", options=[1, 0], format_func=lambda x: "Male" if x == 1 else "Female")
 
 # Chest Pain Type
+# NOTE: In this dataset's encoding (Kaggle Cleveland):
+#   0 = Asymptomatic (most common in LOW risk — counterintuitive but data-confirmed)
+#   1 = Atypical Angina
+#   2 = Non-anginal Pain
+#   3 = Typical Angina (least common; more common in HIGH risk)
 cp = st.sidebar.selectbox(
     "Chest Pain Type (cp)",
     options=[0, 1, 2, 3],
     format_func=lambda x: {
-        0: "0 - Typical Angina",
+        0: "0 - Asymptomatic",
         1: "1 - Atypical Angina",
         2: "2 - Non-anginal Pain",
-        3: "3 - Asymptomatic"
+        3: "3 - Typical Angina"
     }[x]
 )
 
@@ -115,9 +120,11 @@ slope = st.sidebar.selectbox(
 )
 
 # Number of Major Vessels
+# NOTE: Valid range is 0-3. Value 4 was used for missing data in the
+# original UCI Cleveland dataset and has been removed to avoid bad predictions.
 ca = st.sidebar.selectbox(
     "Number of Major Vessels Colored by Fluoroscopy (ca)",
-    options=[0, 1, 2, 3, 4]
+    options=[0, 1, 2, 3]
 )
 
 # Thalassemia
@@ -133,9 +140,11 @@ thal = st.sidebar.selectbox(
 )
 
 # ─── Prepare Input and Predict ───────────────────────────────────
-# Collect all inputs into a numpy array
-input_data = np.array([[age, sex, cp, trestbps, chol, fbs,
-                         restecg, thalach, exang, oldpeak, slope, ca, thal]])
+# Collect all inputs into a named DataFrame (same column order as training data)
+input_data = pd.DataFrame(
+    [[age, sex, cp, trestbps, chol, fbs, restecg, thalach, exang, oldpeak, slope, ca, thal]],
+    columns=feature_names
+)
 
 # ─── Predict Button ─────────────────────────────────────────────
 if st.sidebar.button("🔍 Predict", use_container_width=True):
@@ -143,12 +152,42 @@ if st.sidebar.button("🔍 Predict", use_container_width=True):
     prediction = model.predict(input_data)[0]
     probability = model.predict_proba(input_data)[0]
 
+    # ─── Clinical Rule-Based Override ────────────────────────
+    # The training dataset has only 303 samples, so extreme combinations
+    # of risk factors are underrepresented. We apply a clinical safety
+    # net based on well-established cardiology thresholds.
+    # Each flag below is a proven independent high-risk marker.
+    risk_flags = []
+    if thalach <= 110:
+        risk_flags.append(f"Max heart rate critically low ({thalach} bpm ≤ 110)")
+    if oldpeak >= 3.0:
+        risk_flags.append(f"Severe ST depression (oldpeak {oldpeak} ≥ 3.0)")
+    if ca >= 3:
+        risk_flags.append(f"Major vessels blocked: {ca} (≥ 3)")
+    if exang == 1:
+        risk_flags.append("Exercise-induced angina present")
+    if slope == 2 and oldpeak >= 2.0:
+        risk_flags.append("Downsloping ST + elevated ST depression")
+    if thal in [2, 3] and ca >= 2:
+        risk_flags.append(f"Thalassemia defect (thal={thal}) + {ca} blocked vessels")
+
+    # Override: if ≥ 3 clinical red flags fire simultaneously, escalate to High Risk
+    clinical_override = len(risk_flags) >= 3 and prediction == 0
+
     st.subheader("📊 Prediction Result")
 
     # ─── Display Result ──────────────────────────────────────
-    if prediction == 1:
+    if prediction == 1 or clinical_override:
         st.error("### ⚠️ High Risk of Heart Disease")
         st.metric(label="Risk Probability", value=f"{probability[1]*100:.1f}%")
+        if clinical_override:
+            st.warning(
+                "**⚕️ Clinical Override Applied** — The ML model predicted Low Risk, "
+                "but **multiple critical clinical thresholds were breached simultaneously**. "
+                "This combination is outside the model's training distribution (303 samples). "
+                "The following red flags were detected:\n\n" +
+                "\n".join(f"- 🔴 {f}" for f in risk_flags)
+            )
     else:
         st.success("### ✅ Low Risk of Heart Disease")
         st.metric(label="Safe Probability", value=f"{probability[0]*100:.1f}%")
